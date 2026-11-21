@@ -39,7 +39,7 @@ u8 = encoding.UTF8
 -- Переменные автора и даты
 local authorName = "Nikita Valeyev"
 local testersName = "Lir_Ika"
-local lastdateUpdate = "21.11.2026"
+local lastdateUpdate = "22.11.2026"
 local nickname = "Not found"
 
 -- ==========================
@@ -211,8 +211,6 @@ local ovlTaxi = {
 local settings = {
 	hotkeys = {
 		mainMenu       = 0x71, -- F2
-		histSession    = 0x72, -- F3 
-		settings	   = 0x78, -- F9
 		domkrat	       = 0x22, -- PageDown
     },
 	push = {
@@ -255,7 +253,7 @@ local function keyToName(key)
         [0x21] = "PageUp", [0x22] = "PageDown", [0x23] = "End", [0x24] = "Home",
         [0x25] = "Left", [0x26] = "Up", [0x27] = "Right", [0x28] = "Down",
         [0x2C] = "PrintScreen", [0x2D] = "Insert", [0x2E] = "Delete", [0x91] = "ScrollLock",
-        [0x70] = "F1", [0x71] = "F2", [0x72] = "F3", [0x73] = "F4", [0x74] = "F5",
+        [0x70] = "F1", [0x71] = "F2", [0x72] = "F3", [0x73] = "F4", [0x74] = "F5", [0x75] = "F6",
         [0x76] = "F7", [0x77] = "F8", [0x78] = "F9", [0x79] = "F10", [0x7A] = "F11", [0x7B] = "F12",
     }
 
@@ -267,7 +265,7 @@ local function keyToName(key)
     return "VK_"..tostring(key)
 end
 
--- Комбинация клавиш
+-- Формирование названия комбинации клавиш (Модификатор + Клавиша)
 local function getCombinationName(key, modifier)
     if not key or key == 0 then return "Не выбрано" end
     local modName = ""
@@ -276,6 +274,17 @@ local function getCombinationName(key, modifier)
     elseif modifier == 0x12 then modName = "Alt + "
     end
     return modName .. keyToName(key)
+end
+
+-- Имена хоткеев для всех действий
+local HOTKEY_TITLES = {
+    mainMenu = "Главное окно",
+    domkrat  = "Авто-Домкрат",
+}
+
+-- Возвращает читаемое название хоткея по его ключу
+local function getHotkeyTitle(keyId)
+    return HOTKEY_TITLES[keyId] or tostring(keyId)
 end
 
 -- Форматирование времени
@@ -438,9 +447,7 @@ local function drawKeyInput(target, tooltip)
         currentKey = settings.hotkeys[target] or 0
         currentMod = 0
         imguiID = target
-		
-        local names = { mainMenu = "Главное окно", histSession = "История сессий", settings = "Окно настроек",  domkrat = "Авто-Домкрат", }
-        displayName = names[target] or target
+		displayName = getHotkeyTitle(target)
     end
 
     local keyName = getCombinationName(currentKey, currentMod)
@@ -828,9 +835,7 @@ local function loadSettings()
 	
 	settings.hotkeys = settings.hotkeys or {}
 	settings.hotkeys.mainMenu = settings.hotkeys.mainMenu or 0x71 -- F2
-	settings.hotkeys.histSession = settings.hotkeys.histSession or 0x72 -- F3
-	settings.hotkeys.settings = settings.hotkeys.settings or 0x78 -- F3
-	settings.hotkeys.settings = settings.hotkeys.settings or 0x22 -- PageDown
+	settings.hotkeys.domkrat = settings.hotkeys.domkrat or 0x22 -- PageDown
 	
 	settings.push = settings.push or {}
     if settings.push.enabled == nil then settings.push.enabled = true end
@@ -863,8 +868,6 @@ local function resetSettings()
     local defaultSettings = {
 		hotkeys = {
 			mainMenu       = 0x71,
-			histSession    = 0x72,
-			settings 	   = 0x78,
 			domkrat	       = 0x22,
 		},
         push = {
@@ -1217,6 +1220,21 @@ function sampev.onServerMessage(color, text)
         end
         return
     end
+	
+	----------------------------------------
+    -- [DOMKRAT] Ответ сервера на использование домкрата
+    ----------------------------------------
+    if waitingDomkratResult then
+        if cleanText:find("Домкрат успешно использован", 1, true) then
+            waitingDomkratResult = false
+            ovlPushM.show("success", "Домкрат успешно использован!", 1)
+            return
+        elseif cleanText:find("Вы должны быть на водительском месте", 1, true) then
+            waitingDomkratResult = false
+            ovlPushM.show("warning", "Нужно быть на водительском месте!", 2)
+            return
+        end
+    end
 
     -- Дальнейшие проверки выполняем, только если сессия активна
     if not sessionActive or not sessionData or not sessionData.currentSession then return end
@@ -1407,7 +1425,6 @@ end
 function cmd_tmenu()
     window.mainMenu[0] = not window.mainMenu[0]
 end
-sampRegisterChatCommand("tmenu", cmd_tmenu)
 
 -- Команда /tstart
 function cmd_tstart()
@@ -2205,16 +2222,6 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                         imgui.TextColored(gray1 or imgui.ImVec4(0.6, 0.6, 0.6, 1.0), u8"Открытие меню:")
                         imgui.SameLine(rightBtnX)
                         drawKeyInput("mainMenu")
-
-                        -- История сессий
-                        imgui.TextColored(gray1 or imgui.ImVec4(0.6, 0.6, 0.6, 1.0), u8"История сессий:")
-                        imgui.SameLine(rightBtnX)
-                        drawKeyInput("histSession")
-
-                        -- Настройки
-                        imgui.TextColored(gray1 or imgui.ImVec4(0.6, 0.6, 0.6, 1.0), u8"Окно настроек:")
-                        imgui.SameLine(rightBtnX)
-                        drawKeyInput("settings")
                         
                         -- Авто-Домкрат
                         imgui.TextColored(gray1 or imgui.ImVec4(0.6, 0.6, 0.6, 1.0), u8"Авто-домкрат:")
@@ -2383,8 +2390,48 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
 
                 imgui.PushStyleVarFloat(imgui.StyleVar.FrameRounding, 6.0)
                 imgui.PushStyleVarVec2(imgui.StyleVar.FramePadding, imgui.ImVec2(8, 6))
+				
+				-- РАЗДЕЛ 1: АКТУАЛЬНЫЕ КОМАНДЫ
+                imgui.PushStyleColor(imgui.Col.Text, textColor or imgui.ImVec4(1, 1, 1, 1))
+                local openCommandsHelp = imgui.CollapsingHeader(u8"АКТУАЛЬНЫЕ КОМАНДЫ", headerFlags)
+                imgui.PopStyleColor()
 
-                -- РАЗДЕЛ 1: КАК РАБОТАЕТ СЕССИЯ
+                if openCommandsHelp then
+                    imgui.Dummy(imgui.ImVec2(0, 3))
+
+                    local function DrawColoredText(color, str)
+                        imgui.PushStyleColor(imgui.Col.Text, color)
+                        imgui.TextUnformatted(str)
+                        imgui.PopStyleColor()
+                    end
+
+                    local function DrawCommandLine(cmd, desc)
+                        local cYellow = yellow1 or imgui.ImVec4(1, 0.85, 0.25, 1)
+                        local cGray   = gray1 or imgui.ImVec4(0.75, 0.75, 0.75, 1.0)
+
+                        DrawColoredText(cYellow, cmd)
+                        imgui.SameLine(0, 4)
+                        DrawColoredText(cGray, u8"- " .. desc)
+                    end
+
+                    DrawCard("Card_Help_ActualCommands", function()
+                        local cYellow = yellow1 or imgui.ImVec4(1, 0.85, 0.25, 1)
+                        local cGray   = gray1 or imgui.ImVec4(0.75, 0.75, 0.75, 1.0)
+
+                        DrawColoredText(cYellow, u8"Все команды доступные вам:")
+                        imgui.Dummy(imgui.ImVec2(0, 4))
+
+                        DrawCommandLine("/tmenu", u8"открывает главное меню.")
+                        DrawCommandLine("/tstart", u8"начинает сессию.")
+                        DrawCommandLine("/tend", u8"завершает сессию.")
+                    end)
+
+                    imgui.Dummy(imgui.ImVec2(0, 5))
+                end
+				
+				imgui.Dummy(imgui.ImVec2(0, 2))
+
+                -- РАЗДЕЛ 2: КАК РАБОТАЕТ СЕССИЯ
                 imgui.PushStyleColor(imgui.Col.Text, textColor or imgui.ImVec4(1, 1, 1, 1))
                 local openSessionHelp = imgui.CollapsingHeader(u8"КАК РАБОТАЕТ СЕССИЯ", headerFlags)
                 imgui.PopStyleColor()
@@ -2425,21 +2472,10 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                         imgui.SameLine(0, 5)
                         imgui.TextColored(yellow1 or imgui.ImVec4(1, 0.85, 0.25, 1), "/tend")
                     end)
-
-                    imgui.Dummy(imgui.ImVec2(0, 5))
-                end
-
-				imgui.Dummy(imgui.ImVec2(0, 2))
-
-                -- РАЗДЕЛ 2: ПОДСЧЁТ ЗАРАБОТКА В СЕССИЯХ
-				imgui.PushStyleColor(imgui.Col.Text, textColor or imgui.ImVec4(1, 1, 1, 1))
-                local openEarningsHelp = imgui.CollapsingHeader(u8"ПОДСЧЁТ ЗАРАБОТКА В СЕССИЯХ", headerFlags)
-                imgui.PopStyleColor()
-
-                if openEarningsHelp then
-                    imgui.Dummy(imgui.ImVec2(0, 3))
-
-                    -- Карточка 1: Фактический заработок
+					
+					imgui.Dummy(imgui.ImVec2(0, 5))
+					
+					-- Карточка 3: Фактический заработок
                     DrawCard("Card_Help_RealEarnings", function()
                         imgui.TextColored(yellow1 or imgui.ImVec4(1, 0.85, 0.25, 1), u8"Фактический заработок")
                         imgui.Dummy(imgui.ImVec2(0, 4))
@@ -2464,11 +2500,127 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                     end)
 
                     imgui.Dummy(imgui.ImVec2(0, 5))
+					
+                end
+				
+				imgui.Dummy(imgui.ImVec2(0, 2))
+				
+				-- РАЗДЕЛ 3: ЭКСПОРТ СЕССИИ
+                imgui.PushStyleColor(imgui.Col.Text, textColor or imgui.ImVec4(1, 1, 1, 1))
+                local openExportHelp = imgui.CollapsingHeader(u8"ЭКСПОРТ СЕССИИ", headerFlags)
+                imgui.PopStyleColor()
+
+                if openExportHelp then
+                    imgui.Dummy(imgui.ImVec2(0, 3))
+
+                    DrawCard("Card_Help_ExportSession", function()
+                        local cYellow = yellow1 or imgui.ImVec4(1, 0.85, 0.25, 1)
+                        local cGray   = gray1 or imgui.ImVec4(0.75, 0.75, 0.75, 1.0)
+                        local cGreen  = green1 or imgui.ImVec4(0.35, 1.0, 0.35, 1.0)
+
+                        imgui.TextColored(cYellow, u8"Экспорт сессии и как он работает")
+                        imgui.Dummy(imgui.ImVec2(0, 4))
+
+                        imgui.PushStyleColor(imgui.Col.Text, cGray)
+                        imgui.TextWrapped(u8"Экспорт сессии имеет всего 2 способа.")
+                        imgui.PopStyleColor()
+
+                        imgui.Dummy(imgui.ImVec2(0, 6))
+
+                        imgui.TextColored(cYellow, u8"1-й способ")
+                        imgui.Dummy(imgui.ImVec2(0, 2))
+                        imgui.PushStyleColor(imgui.Col.Text, cGray)
+                        imgui.TextWrapped(u8"Можно выбрать несколько сессий, сразу пару дней и скопировать данные в буфер обмена.")
+                        imgui.PopStyleColor()
+
+                        imgui.Dummy(imgui.ImVec2(0, 6))
+
+                        imgui.TextColored(cYellow, u8"2-й способ — графическая картинка PNG")
+                        imgui.Dummy(imgui.ImVec2(0, 2))
+                        imgui.PushStyleColor(imgui.Col.Text, cGray)
+                        imgui.TextWrapped(u8"Экспортирует ваши данные на картинку «Отчёт по заработку», подставляя все данные верно. Работает только за день — нельзя выбрать просто сессию или несколько дней, только сутки. Из преимуществ: не нужно идти искать картинку в папке, она также автоматически копируется в буфер обмена (картинкой).")
+                        imgui.PopStyleColor()
+
+                        imgui.Dummy(imgui.ImVec2(0, 6))
+
+                        imgui.TextColored(cGray, u8"Путь сохранения:")
+                        imgui.TextColored(cGreen, u8"Ваш путь:\\moonloader\\config\\pixel_taxihelper\\exports")
+                    end)
+
+                    imgui.Dummy(imgui.ImVec2(0, 5))
+                end
+
+				imgui.Dummy(imgui.ImVec2(0, 2))
+				
+				-- РАЗДЕЛ 4: КАК РАБОТАЕТ СТАТИСТИКА
+                imgui.PushStyleColor(imgui.Col.Text, textColor or imgui.ImVec4(1, 1, 1, 1))
+                local openStatsHelp = imgui.CollapsingHeader(u8"КАК РАБОТАЕТ СТАТИСТИКА", headerFlags)
+                imgui.PopStyleColor()
+
+                if openStatsHelp then
+                    imgui.Dummy(imgui.ImVec2(0, 3))
+
+                    local function DrawColoredText(color, str)
+                        imgui.PushStyleColor(imgui.Col.Text, color)
+                        imgui.TextUnformatted(str)
+                        imgui.PopStyleColor()
+                    end
+
+                    local function DrawWrappedColoredText(color, str)
+                        imgui.PushStyleColor(imgui.Col.Text, color)
+                        imgui.TextWrapped(str)
+                        imgui.PopStyleColor()
+                    end
+
+                    -- Карточка 1: Навык таксиста и его работа в статистике
+                    DrawCard("Card_Help_StatsWork", function()
+                        local cYellow = yellow1 or imgui.ImVec4(1, 0.85, 0.25, 1)
+                        local cGray   = gray1 or imgui.ImVec4(0.75, 0.75, 0.75, 1.0)
+                        local cGreen  = green1 or imgui.ImVec4(0.35, 1.0, 0.35, 1.0)
+
+                        DrawColoredText(cYellow, u8"Навык таксиста и его работа в статистике")
+                        imgui.Dummy(imgui.ImVec2(0, 4))
+
+                        DrawWrappedColoredText(cGray, u8"Статистика в хелпере формируется за счёт вашего навыка таксиста. Навык таксиста можно повышать, делая успешные заказы и отвозя NPC-пассажиров. Чем выше уровень таксиста, тем выше ваш тариф. Максимальный уровень таксиста — 50, и разработчики сделали такую систему, что тариф на одном и том же уровне может быть у каждого больше или меньше, чем у других.")
+                        imgui.Dummy(imgui.ImVec2(0, 6))
+
+                        DrawColoredText(cYellow, u8"Как быстрее прокачать этот уровень?")
+                        imgui.Dummy(imgui.ImVec2(0, 3))
+
+                        DrawWrappedColoredText(cGray, u8"Выбор очевиден: C5 CEO единственная в своём роде — даёт x3 опыт к навыку таксиста, а остальные по 1 опыту за выполненный заказ.")
+                        imgui.Dummy(imgui.ImVec2(0, 6))
+
+						DrawWrappedColoredText(cGray, u8"Также можно купить с 1 по 12 уровень в /donate магазине игры.")
+						imgui.Dummy(imgui.ImVec2(0, 3))
+
+						DrawColoredText(cGray, u8"Стоимость 1 уровня:")
+						imgui.SameLine(0, 4)
+						DrawColoredText(cGreen, u8"1500 AZ")
+                    end)
+
+                    -- Карточка 2: Почему не обновляется статистика в хелпере?
+                    DrawCard("Card_Help_StatsUpdate", function()
+                        local cYellow = yellow1 or imgui.ImVec4(1, 0.85, 0.25, 1)
+                        local cGray   = gray1 or imgui.ImVec4(0.75, 0.75, 0.75, 1.0)
+
+                        DrawColoredText(cYellow, u8"Почему не обновляется статистика в хелпере?")
+                        imgui.Dummy(imgui.ImVec2(0, 4))
+
+                        DrawWrappedColoredText(cGray, u8"Увы, к сожалению, из-за особенностей CEF достаточно тяжело автоматизировать обновление уровня, даже извлекая строчку из чата.")
+                        imgui.Dummy(imgui.ImVec2(0, 6))
+
+                        DrawWrappedColoredText(cGray, u8"Чтобы подтянуть новые данные о вашем навыке таксиста (уровень, сколько осталось опыта до повышения, ларцов за заказ), вам надо перейти по пути:")
+                        imgui.Dummy(imgui.ImVec2(0, 3))
+
+                        DrawColoredText(cYellow, u8"/mm -> Навыки персонажа -> Навыки работ -> Навык таксиста")
+                    end)
+
+                    imgui.Dummy(imgui.ImVec2(0, 5))
                 end
 				
 				imgui.Dummy(imgui.ImVec2(0, 2))
 
-                -- РАЗДЕЛ 3: ФИШКИ И СОВЕТЫ
+                -- РАЗДЕЛ 5: ФИШКИ И СОВЕТЫ
 				imgui.PushStyleColor(imgui.Col.Text, textColor or imgui.ImVec4(1, 1, 1, 1))
                 local openTipsHelp = imgui.CollapsingHeader(u8"ФИШКИ И СОВЕТЫ", headerFlags)
                 imgui.PopStyleColor()
@@ -2514,6 +2666,8 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                         DrawColoredText(cGray, u8"Проверить свой уровень можно по пути:")
                         DrawColoredText(cYellow, u8"/mm -> Навыки персонажа -> Навыки работ -> Навык таксиста")
                     end)
+					
+					imgui.Dummy(imgui.ImVec2(0, 5))
 					
 					-- Карточка 2: Выбор транспорта
                     DrawCard("Card_Help_CarChoice", function()
@@ -2649,7 +2803,7 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
 				
 				imgui.Dummy(imgui.ImVec2(0, 2))
 
-                -- РАЗДЕЛ 4: ОБ АВТОРЕ
+                -- РАЗДЕЛ 6: ОБ АВТОРЕ
                 imgui.PushStyleColor(imgui.Col.Text, textColor or imgui.ImVec4(1, 1, 1, 1))
                 local openAboutHelp = imgui.CollapsingHeader(u8"ОБ АВТОРЕ", headerFlags)
                 imgui.PopStyleColor()
@@ -3004,6 +3158,7 @@ function main()
 	end
 	
 	-- Регистрируем команду
+	sampRegisterChatCommand("tmenu", cmd_tmenu)
 	sampRegisterChatCommand("tstart", cmd_tstart)
     sampRegisterChatCommand("tend", cmd_tend)
 	
@@ -3016,18 +3171,25 @@ function main()
         wait(0)
 		
 		-- Быстрое использование домкрата
-        local domkratKey = settings.hotkeys.domkrat
-        if domkratKey and domkratKey ~= 0 and wasKeyPressed(domkratKey) and not sampIsChatInputActive() and not sampIsDialogActive() then
-            settings.bodycamState = not settings.bodycamState
-            
-            if settings.bodycamState then
-                sampSendChat("/domkrat")
-                ovlPushM.show("Домкрат успешно использован!", 1)
-            end
-            
-            saveSettings()
-        end
+		local domkratKey = settings.hotkeys.domkrat
+		if domkratKey and domkratKey ~= 0 and wasKeyPressed(domkratKey) and not sampIsChatInputActive() and not sampIsDialogActive() then
+			if not isCharInAnyCar(PLAYER_PED) then
+				ovlPushM.show("error", "Домкрат можно использовать только в транспорте!", 2)
+			else
+				waitingDomkratResult = true
+				sampSendChat("/domkrat")
 
+				-- Сбрасываем ожидание через 2 сек, если ответ от сервера не пришёл
+				lua_thread.create(function()
+					wait(2000)
+					if waitingDomkratResult then
+						ovlPushM.show("warning", "Похоже у вас отсутствует домкрат!", 2)
+						waitingDomkratResult = false
+					end
+				end)
+			end
+		end
+		
         -- Если скрипт ожидает нажатия клавиши для её смены
         if waitingKeyInputType then
             for k = 0, 255 do
