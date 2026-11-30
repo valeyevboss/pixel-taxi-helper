@@ -1,7 +1,7 @@
 # Pixel Taxi Helper
 
 > Многофункциональный хелпер для удобной работы и подсчёта заработка на работе такси подходит для Arizona RP | SAMP.
-<img width="725" height="438" alt="pth_menu" src="https://github.com/user-attachments/assets/24511123-8b39-40e7-9154-e8fec643cba2" />
+<img width="721" height="449" alt="pht_menu" src="https://github.com/user-attachments/assets/8b2ecec1-d36f-4e11-84ea-274b405eaaef" />
 
 ---
 
