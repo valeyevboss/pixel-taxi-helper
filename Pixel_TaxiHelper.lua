@@ -1,6 +1,6 @@
 script_name('Pixel Taxi Helper')
 script_author('Nikita Valeyev')
-script_version('1.0.0')
+script_version('1.0.1')
 
 -- =========================
 -- Подключаемые библиотеки
@@ -39,7 +39,7 @@ u8 = encoding.UTF8
 -- Переменные автора и даты
 local authorName = "Nikita Valeyev"
 local testersName = "Lir_Ika"
-local lastdateUpdate = "22.11.2026"
+local lastdateUpdate = "30.11.2026"
 local nickname = "Not found"
 
 -- ==========================
@@ -48,12 +48,12 @@ local nickname = "Not found"
 
 -- Окна
 local window = {
-	mainMenu = imgui.new.bool(false)
+	mainMenu = imgui.new.bool(false),
+	cratePrices = imgui.new.bool(false)
 }
 
 -- Навигация
 local selectedTab = 1 -- 1: Статистика, 2: Настройки и т.д.
-
 local isSelectionMode = false
 local selectedSessions = {} -- [globalIndex] = true
 
@@ -78,8 +78,15 @@ local silentStatsStep = 0
 local sessionData = {
     todayDate = os.date("%d.%m.%Y"),
     todayTotalTime = 0,
+	todayOrders = 0,
     currentSession = nil,
     history = {}
+}
+
+-- Выполненные заказы
+local currentOrders = {
+    session = 0,
+    today = 0
 }
 
 -- Финансы и заработок
@@ -128,9 +135,36 @@ local crateData = {
     ["item5479"]  = { name = "Ларец Tidex", price = 50000 },
     ["item4794"]  = { name = "Ларец кладоискателя", price = 140000 },
     ["item9904"]  = { name = "Ларец Death Match", price = 1300000 },
-	["item9904"]  = { name = "Ларец Triple War", price = 900000 },
+	["item9905"]  = { name = "Ларец Triple War", price = 900000 },
     ["item2002"]  = { name = "Одежда из секонд-хенда", price = 70000 },
 }
+
+-- Сохраняем эталонные цены для возможности сброса и миграций при обновлениях
+local defaultCratePrices = {}
+for id, info in pairs(crateData) do
+    defaultCratePrices[id] = info.price
+end
+
+-- Состояние редактора цен ларцов
+local crateSearchBuf = imgui.new.char[128]("")
+local cratePriceInputs = {}
+local sortedCrateKeys = {}
+
+local function initCratePriceEditor()
+    sortedCrateKeys = {}
+    for id, info in pairs(crateData) do
+        table.insert(sortedCrateKeys, id)
+        if not cratePriceInputs[id] then
+            cratePriceInputs[id] = imgui.new.int(info.price or 0)
+        else
+            cratePriceInputs[id][0] = info.price or 0
+        end
+    end
+    -- Сортируем по названию (или можешь убрать sort, если нужен другой порядок)
+    table.sort(sortedCrateKeys, function(a, b)
+        return (crateData[a].name or "") < (crateData[b].name or "")
+    end)
+end
 
 -- Переменные оверлея уведомлений
 local ovlPushM = {
@@ -701,6 +735,43 @@ function StyledDropdown(id, label, items, currentIndex, width)
     return changed
 end
 
+-- Поле ввода (Input Field)
+function InputCustom(width, drawFunc, isError)
+	local col_normal  = imgui.ImVec4(62/255, 46/255, 12/255, 0.95)
+    local col_hovered = imgui.ImVec4(88/255, 65/255, 16/255, 1.00)
+    local col_active  = imgui.ImVec4(108/255, 79/255, 18/255, 1.00)
+    local col_border  = imgui.ImVec4(215/255, 155/255, 25/255, 0.80)
+
+    local err_bg     = imgui.ImVec4(70/255, 20/255, 20/255, 0.95)
+    local err_hover  = imgui.ImVec4(100/255, 30/255, 30/255, 1.00)
+    local err_active = imgui.ImVec4(115/255, 35/255, 35/255, 1.00)
+    local err_border = imgui.ImVec4(190/255, 65/255, 65/255, 0.85)
+
+    imgui.PushStyleVarFloat(imgui.StyleVar.FrameBorderSize, 1.0)
+    imgui.PushStyleVarFloat(imgui.StyleVar.FrameRounding, 6.0)
+
+    if isError then
+        imgui.PushStyleColor(imgui.Col.FrameBg, err_bg)
+        imgui.PushStyleColor(imgui.Col.FrameBgHovered, err_hover)
+        imgui.PushStyleColor(imgui.Col.FrameBgActive, err_active)
+        imgui.PushStyleColor(imgui.Col.Border, err_border)
+    else
+        imgui.PushStyleColor(imgui.Col.FrameBg, col_normal)
+        imgui.PushStyleColor(imgui.Col.FrameBgHovered, col_hovered)
+        imgui.PushStyleColor(imgui.Col.FrameBgActive, col_active)
+        imgui.PushStyleColor(imgui.Col.Border, col_border)
+    end
+
+    if width then
+        imgui.SetNextItemWidth(width)
+    end
+
+    drawFunc()
+
+    imgui.PopStyleColor(4)
+    imgui.PopStyleVar(2)
+end
+
 -- =========================
 -- Функции работы с файлами
 -- =========================
@@ -723,6 +794,10 @@ end
 
 local function getSettingsPath()
     return getFolderPTH().."/"..nickname.."_settings.json"
+end
+
+local function getCratePricesPath()
+    return getFolderPTH() .. "/" .. nickname .. "_crate_prices.json"
 end
 
 -- =========================
@@ -791,17 +866,27 @@ function loadSession()
     if sessionData.todayDate ~= currentDate then
         sessionData.todayDate = currentDate
         sessionData.todayTotalTime = 0
+		sessionData.todayOrders = 0
         saveSession()
+    else
+        sessionData.todayOrders = sessionData.todayOrders or 0
     end
+	
+	currentOrders.today = sessionData.todayOrders or 0
 	
     if sessionData.currentSession then
         currentSessionId = sessionData.currentSession.id
         sessionStartTime = sessionData.currentSession.startTime
         sessionActive = true
+		
+		sessionData.currentSession.completedOrders = sessionData.currentSession.completedOrders or 0
 
         currentFinance.earned = sessionData.currentSession.earned or 0
         currentFinance.crates = sessionData.currentSession.crates or 0
         currentFinance.cratesEarned = sessionData.currentSession.cratesEarned or 0
+		currentOrders.session = sessionData.currentSession.completedOrders
+    else
+        currentOrders.session = 0
     end
 end
 
@@ -915,6 +1000,54 @@ local function resetSettings()
 	ovlPushM.show("success", "Настройки были сброшены!", 2)
 end
 
+-- Сохранение стоимости кейсов, ларцов
+local function saveCratePrices()
+    local path = getCratePricesPath()
+    local toSave = {}
+    for id, info in pairs(crateData) do
+        toSave[id] = tonumber(info.price) or defaultCratePrices[id] or 0
+    end
+
+    local file = io.open(path, "w+")
+    if file then
+        file:write(encodeJson(toSave))
+        file:close()
+    end
+end
+
+-- Загрузка стоимости кейсов, ларцов
+local function loadCratePrices()
+    -- Сначала выставляем стандартные значения
+    for id, defPrice in pairs(defaultCratePrices) do
+        if crateData[id] then
+            crateData[id].price = defPrice
+        end
+    end
+
+    local path = getCratePricesPath()
+    if doesFileExist(path) then
+        local file = io.open(path, "r")
+        if file then
+            local content = file:read("*a")
+            file:close()
+            if content and #content > 0 then
+                local decoded = decodeJson(content)
+                if type(decoded) == "table" then
+                    for id, savedPrice in pairs(decoded) do
+                        if crateData[id] and tonumber(savedPrice) then
+                            crateData[id].price = math.max(0, math.floor(tonumber(savedPrice)))
+                        end
+                    end
+                    return
+                end
+            end
+        end
+    end
+
+    -- Если файла нет или он пустой — создаём с дефолтными ценами
+    saveCratePrices()
+end
+
 -- =========================
 -- Вспомогательные функции
 -- =========================
@@ -1012,24 +1145,24 @@ local function exportSessionsToImage(data)
         "$sf.Alignment = [System.Drawing.StringAlignment]::Center",
         "$sf.LineAlignment = [System.Drawing.StringAlignment]::Center",
         "",
-        "$fontMed   = New-Object System.Drawing.Font('Segoe UI', [float](24 * $sy), [System.Drawing.FontStyle]::Bold)",
-        "$fontSmall = New-Object System.Drawing.Font('Segoe UI', [float](21 * $sy), [System.Drawing.FontStyle]::Bold)",
-        "$fontBig   = New-Object System.Drawing.Font('Segoe UI', [float](34 * $sy), [System.Drawing.FontStyle]::Bold)",
+        "$fontMed   = New-Object System.Drawing.Font('Segoe UI', [float](28 * $sy), [System.Drawing.FontStyle]::Bold)",
+        "$fontSmall = New-Object System.Drawing.Font('Segoe UI', [float](23 * $sy), [System.Drawing.FontStyle]::Bold)",
+        "$fontBig   = New-Object System.Drawing.Font('Segoe UI', [float](40 * $sy), [System.Drawing.FontStyle]::Bold)",
         "",
         "$brushGreen = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 72, 235, 110))",
         "$brushAmber = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 255, 198, 40))",
         "$brushWhite = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 245, 245, 245))",
         "",
-        -- 1. Заработано с рейсов
-        string.format("$g.DrawString('%s', $fontMed, $brushGreen, [float](830 * $sx), [float](476 * $sy), $sf)", escPS(data.racesText)),
-        -- 2. Заработано ларцами
-        string.format("$g.DrawString('%s', $fontSmall, $brushAmber, [float](1276 * $sx), [float](476 * $sy), $sf)", escPS(data.cratesText)),
-        -- 3. Потраченное время
-        string.format("$g.DrawString('%s', $fontMed, $brushWhite, [float](830 * $sx), [float](665 * $sy), $sf)", escPS(data.durationText)),
-        -- 4. Дата и время старта первой сессии
-        string.format("$g.DrawString('%s', $fontSmall, $brushWhite, [float](1276 * $sx), [float](665 * $sy), $sf)", escPS(data.dateTimeText)),
-        -- 5. Общий заработок составил
-        string.format("$g.DrawString('%s', $fontBig, $brushGreen, [float](1150 * $sx), [float](885 * $sy), $sf)", escPS(data.totalText)),
+        -- 1. Заработано с рейсов (чуть выше)
+        string.format("$g.DrawString('%s', $fontMed, $brushGreen, [float](855 * $sx), [float](462 * $sy), $sf)", escPS(data.racesText)),
+        -- 2. Заработано ларцами (чуть выше)
+        string.format("$g.DrawString('%s', $fontSmall, $brushAmber, [float](1295 * $sx), [float](462 * $sy), $sf)", escPS(data.cratesText)),
+        -- 3. Потраченное время (чуть ниже и крупнее)
+        string.format("$g.DrawString('%s', $fontMed, $brushWhite, [float](855 * $sx), [float](672 * $sy), $sf)", escPS(data.durationText)),
+        -- 4. Дата и время старта первой сессии (чуть крупнее)
+        string.format("$g.DrawString('%s', $fontSmall, $brushWhite, [float](1298 * $sx), [float](672 * $sy), $sf)", escPS(data.dateTimeText)),
+        -- 5. Общий заработок составил (крупнее и левее)
+        string.format("$g.DrawString('%s', $fontBig, $brushGreen, [float](1110 * $sx), [float](882 * $sy), $sf)", escPS(data.totalText)),
         "",
         "$bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)",
         "[System.Windows.Forms.Clipboard]::SetImage($bmp)",
@@ -1279,9 +1412,51 @@ function sampev.onServerMessage(color, text)
         end)
         return
     end
+	
+	----------------------------------------
+    -- [2] Успешная доставка клиента (Заказы)
+    ----------------------------------------
+    if cleanText:find("[Информация] Вы доставили клиента по имени", 1, true) then
+        -- Защита от случайных сообщений игроков/чатов с похожим текстом
+        if cleanText:find("%(%(.-%[Информация%] Вы доставили клиента") or cleanText:find("%):%s*%[Информация%] Вы доставили клиента") then
+            return
+        end
+
+        local clientName = cleanText:match("%[Информация%] Вы доставили клиента по имени%s+(.+)$")
+        if clientName then
+            clientName = clientName:gsub("^%s+", ""):gsub("%s+$", "")
+        end
+
+        local currentDate = os.date("%d.%m.%Y")
+        if sessionData.todayDate ~= currentDate then
+            sessionData.todayDate = currentDate
+            sessionData.todayTotalTime = 0
+            sessionData.todayOrders = 0
+        end
+
+        sessionData.currentSession.completedOrders = (sessionData.currentSession.completedOrders or 0) + 1
+        sessionData.todayOrders = (sessionData.todayOrders or 0) + 1
+
+        currentOrders.session = sessionData.currentSession.completedOrders
+        currentOrders.today = sessionData.todayOrders
+
+        saveSession()
+
+        lua_thread.create(function()
+            wait(200)
+            if clientName and #clientName > 0 then
+                sampAddChatMessage(string.format("{FFFF00}[Pixel Taxi Helper]: {FFFFFF}Клиент {FFE55C}%s{FFFFFF} доставлен! Заказов за сессию: {35FF35}%d",
+                    clientName, currentOrders.session), -1)
+            else
+                sampAddChatMessage(string.format("{FFFF00}[Pixel Taxi Helper]: {FFFFFF}Заказ выполнен! Заказов за сессию: {35FF35}%d",
+                    currentOrders.session), -1)
+            end
+        end)
+        return
+    end
 
     ----------------------------------------
-    -- [2] Оплата за поездку (Такси)
+    -- [3] Оплата за поездку (Такси)
     ----------------------------------------
     if cleanText:match("%[Такси%] Клиент оплатил:") then
         local rawMoney = cleanText:match("%[Такси%] Клиент оплатил:%s*.-([%d%.,]+)")
@@ -1353,6 +1528,13 @@ end
 function startSession()
     if sessionActive then return end
 
+	local currentDate = os.date("%d.%m.%Y")
+    if sessionData.todayDate ~= currentDate then
+        sessionData.todayDate = currentDate
+        sessionData.todayTotalTime = 0
+        sessionData.todayOrders = 0
+    end
+	
     local now = os.time()
     local nextNum = (#sessionData.history) + 1
     currentSessionId = generateSessionId(nextNum)
@@ -1361,7 +1543,7 @@ function startSession()
 
     sessionData.currentSession = {
         id = currentSessionId,
-        startDate = os.date("%d.%m.%Y"),
+        startDate = currentDate,
         startTimeStr = os.date("%H:%M:%S"),
         startTime = now,
         duration = 0,
@@ -1376,6 +1558,8 @@ function startSession()
     currentFinance.earned = 0
     currentFinance.crates = 0
     currentFinance.cratesEarned = 0
+	currentOrders.session = 0
+    currentOrders.today = sessionData.todayOrders or 0
 
     saveSession()
     sampAddChatMessage("{FFFF00}[Pixel Taxi Helper]: {35FF35}Сессия успешно запущена!", -1)
@@ -1393,9 +1577,11 @@ function endSession()
     sessionData.currentSession.endTime = now
     sessionData.currentSession.endTimeStr = os.date("%H:%M:%S")
     sessionData.currentSession.duration = duration
+	sessionData.currentSession.completedOrders = sessionData.currentSession.completedOrders or 0
 
     -- Добавляем в общий счетчик за день
     sessionData.todayTotalTime = (sessionData.todayTotalTime or 0) + duration
+	sessionData.todayOrders = sessionData.todayOrders or 0
 
     -- Переносим из текущей в историю
     table.insert(sessionData.history, sessionData.currentSession)
@@ -1411,6 +1597,8 @@ function endSession()
         currentFinance.crates = 0
         currentFinance.cratesEarned = 0
     end
+	currentOrders.session = 0
+    currentOrders.today = sessionData.todayOrders or 0
 
     saveSession()
     sampAddChatMessage("{FFFF00}[Pixel Taxi Helper]: {FF3535}Сессия завершена и сохранена!", -1)
@@ -1444,6 +1632,11 @@ function cmd_tend()
     end
 
     endSession()
+end
+
+-- Команда /tcprice
+function cmd_tcprice()
+    window.cratePrices[0] = not window.cratePrices[0]
 end
 
 -- =========================
@@ -1582,8 +1775,6 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                     imgui.TextColored(textColor or imgui.ImVec4(1, 1, 1, 1), u8(tostring(playerStats and playerStats.exp or "0/0")))
                 imgui.EndChild()
 
-                imgui.Dummy(imgui.ImVec2(0, 2))
-
                 -- 2. Карточка «Сессия»
                 imgui.PushStyleColor(imgui.Col.ChildBg, sessionBg)
                 imgui.BeginChild("card_session", imgui.ImVec2(430, 100), true, imgui.WindowFlags.NoScrollbar)
@@ -1609,21 +1800,23 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                     imgui.TextColored(textColor or imgui.ImVec4(1, 1, 1, 1), u8(formatTime(getTodayTotalTime and getTodayTotalTime() or 0, "HMS")))
                 imgui.EndChild()
 
-                imgui.Dummy(imgui.ImVec2(0, 2))
-
                 -- 3. Карточка «Финансы и заработок»
                 imgui.PushStyleColor(imgui.Col.ChildBg, sessionBg)
-                imgui.BeginChild("card_finance", imgui.ImVec2(430, 132), true, imgui.WindowFlags.NoScrollbar)
+                imgui.BeginChild("card_finance", imgui.ImVec2(430, 150), true, imgui.WindowFlags.NoScrollbar)
                 imgui.PopStyleColor()
 
                     imgui.TextColored(sessionHeaderClr, u8"ФИНАНСЫ И ЗАРАБОТОК")
                     imgui.Dummy(imgui.ImVec2(0, 2))
 
                     local valGreen = sessionActive and (green1 or imgui.ImVec4(0.2, 1.0, 0.2, 1.0)) or (gray1 or imgui.ImVec4(0.6, 0.6, 0.6, 1.0))
+					local valYellow = yellow1 or imgui.ImVec4(1.0, 0.8, 0.0, 1.0)
 
                     local curEarned = sessionActive and (sessionData and sessionData.currentSession and sessionData.currentSession.earned or 0) or 0
                     local curCratesEarned = sessionActive and (sessionData and sessionData.currentSession and sessionData.currentSession.cratesEarned or 0) or 0
                     local curTotalSession = curEarned + curCratesEarned
+					
+					local ordersSession = sessionActive and (sessionData and sessionData.currentSession and sessionData.currentSession.completedOrders or currentOrders.session or 0) or 0
+                    local ordersToday = (sessionData and sessionData.todayOrders) or currentOrders.today or 0
 
                     local avgPerHourVal = 0
                     if sessionDuration > 60 then
@@ -1643,7 +1836,7 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                     imgui.SameLine(0, 5)
                     imgui.TextColored(valGreen, u8(avgPerHour))
 
-                    imgui.TextColored(gray1 or imgui.ImVec4(0.6, 0.6, 0.6, 1), u8"Заработано доп. (ларцы):")
+                    imgui.TextColored(gray1 or imgui.ImVec4(0.6, 0.6, 0.6, 1), u8"Заработано (ларцы):")
                     imgui.SameLine(0, 5)
 
                     local cratesCount = sessionActive and (sessionData and sessionData.currentSession and sessionData.currentSession.crates or 0) or 0
@@ -1651,6 +1844,15 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
 
                     local earnedCratesStr = string.format("%d шт. (%s$)", cratesCount, formatMoney(cratesSum))
                     imgui.TextColored(valGreen, u8(earnedCratesStr))
+
+                    imgui.TextColored(gray1 or imgui.ImVec4(0.6, 0.6, 0.6, 1.0), u8"Заказы (за сессию):")
+                    imgui.SameLine(0, 5)
+                    imgui.TextColored(sessionActive and valYellow or (gray1 or imgui.ImVec4(0.6, 0.6, 0.6, 1.0)), tostring(ordersSession))
+
+                    imgui.SameLine(230)
+                    imgui.TextColored(gray1 or imgui.ImVec4(0.6, 0.6, 0.6, 1.0), u8"Заказы (за день):")
+                    imgui.SameLine(0, 5)
+                    imgui.TextColored(textColor, tostring(ordersToday))
 
                     imgui.Dummy(imgui.ImVec2(0, 1))
 
@@ -1662,8 +1864,8 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
 
             imgui.EndChild()
 
-        -- Вкладка 2: История сессий
-		elseif selectedTab == 2 then
+		-- Вкладка 2: История сессий
+        elseif selectedTab == 2 then
             imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0, 0, 0, 0))
             imgui.BeginChild("right_history", imgui.ImVec2(430, 370), false, imgui.WindowFlags.NoScrollbar)
             imgui.PopStyleColor()
@@ -1671,7 +1873,77 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                 local history = (sessionData and sessionData.history) or {}
                 local totalSessions = #history
 
-                if totalSessions == 0 and isSelectionMode then
+                local periodFilterOptions = {
+                    { label = u8"Все", days = nil },
+                    { label = u8"1 день", days = 1 },
+                    { label = u8"3 дня", days = 3 },
+                    { label = u8"7 дней", days = 7 },
+                    { label = u8"30 дней", days = 30 },
+                    { label = u8"90 дней", days = 90 },
+                    { label = u8"180 дней", days = 180 },
+                    { label = u8"360 дней", days = 360 },
+                }
+                local periodLabels = {}
+                for _, opt in ipairs(periodFilterOptions) do
+                    table.insert(periodLabels, opt.label)
+                end
+
+                historyPeriodIndex = historyPeriodIndex or imgui.new.int(0)
+                if historyPeriodIndex[0] < 0 or historyPeriodIndex[0] >= #periodFilterOptions then
+                    historyPeriodIndex[0] = 0
+                end
+
+                local function getSessionTimestamp(sess)
+                    if type(sess.startTime) == "number" then
+                        return sess.startTime
+                    end
+                    if type(sess.endTime) == "number" then
+                        return sess.endTime
+                    end
+                    if type(sess.startDate) == "string" then
+                        local day, month, year = sess.startDate:match("^(%d%d)%.(%d%d)%.(%d%d%d%d)$")
+                        if day and month and year then
+                            local hour, min, sec = 0, 0, 0
+                            if type(sess.startTimeStr) == "string" then
+                                local h, m, s = sess.startTimeStr:match("^(%d+):(%d+):?(%d*)$")
+                                hour = tonumber(h) or 0
+                                min = tonumber(m) or 0
+                                sec = tonumber(s) or 0
+                            end
+                            return os.time({
+                                year = tonumber(year),
+                                month = tonumber(month),
+                                day = tonumber(day),
+                                hour = hour,
+                                min = min,
+                                sec = sec
+                            })
+                        end
+                    end
+                    return nil
+                end
+
+                local selectedOption = periodFilterOptions[historyPeriodIndex[0] + 1]
+                local filteredSessions = {}
+
+                if selectedOption and selectedOption.days then
+                    local cutoffTime = os.time() - (selectedOption.days * 86400)
+                    for i = 1, totalSessions do
+                        local sess = history[i]
+                        local ts = getSessionTimestamp(sess)
+                        if ts and ts >= cutoffTime then
+                            table.insert(filteredSessions, { data = sess, globalIndex = i })
+                        end
+                    end
+                else
+                    for i = 1, totalSessions do
+                        table.insert(filteredSessions, { data = history[i], globalIndex = i })
+                    end
+                end
+
+                local visibleSessionsCount = #filteredSessions
+
+                if visibleSessionsCount == 0 and isSelectionMode then
                     isSelectionMode = false
                     selectedSessions = {}
                 end
@@ -1687,32 +1959,53 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                 end
 
                 -- Шапка
+                local headerY = imgui.GetCursorPosY()
+                imgui.SetCursorPosY(headerY + 4)
                 imgui.TextColored(gray1 or imgui.ImVec4(0.6, 0.6, 0.6, 1.0), u8"Всего сессий загружено: ")
                 imgui.SameLine(0, 0)
-                imgui.TextColored(yellow1 or imgui.ImVec4(1.0, 0.8, 0.0, 1.0), tostring(totalSessions))
+                imgui.TextColored(yellow1 or imgui.ImVec4(1.0, 0.8, 0.0, 1.0), tostring(visibleSessionsCount))
+
+                if visibleSessionsCount ~= totalSessions then
+                    imgui.SameLine(0, 0)
+                    imgui.TextColored(gray1 or imgui.ImVec4(0.6, 0.6, 0.6, 1.0), string.format(" / %d", totalSessions))
+                end
 
                 if isSelectionMode then
                     local selInfo = string.format("Выбрано: %d", selectedCount)
                     local selInfoW = imgui.CalcTextSize(u8(selInfo)).x
                     imgui.SameLine(430 - selInfoW - 10)
                     imgui.TextColored(yellow1 or imgui.ImVec4(1.0, 0.8, 0.0, 1.0), u8(selInfo))
+                else
+                    local dropdownW = 105
+                    imgui.SetCursorPos(imgui.ImVec2(430 - dropdownW - 6, headerY))
+                    local prevTextColor = textColor
+                    textColor = gray1 or imgui.ImVec4(0.7, 0.7, 0.7, 1.0)
+                    local periodChanged = StyledDropdown("history_period_filter", "", periodLabels, historyPeriodIndex, dropdownW)
+                    textColor = prevTextColor
+
+                    if periodChanged then
+                        selectedSessions = {}
+                    end
                 end
 
+                imgui.SetCursorPosY(headerY + 30)
                 imgui.Separator()
                 imgui.Dummy(imgui.ImVec2(0, 2))
 
                 imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0, 0, 0, 0))
-                imgui.BeginChild("history_scroll_area", imgui.ImVec2(0, 280), false)
+                imgui.BeginChild("history_scroll_area", imgui.ImVec2(0, 265), false)
                 imgui.PopStyleColor()
 
-                if totalSessions == 0 then
+                if visibleSessionsCount == 0 then
                     local iconSize = imgui.ImVec2(120, 120)
-                    local emptyMsg = u8"История сессий пуста"
+                    local emptyMsg = (totalSessions > 0 and selectedOption and selectedOption.days)
+                        and u8"Нет сессий за выбранный период"
+                        or u8"История сессий пуста"
                     local textSize = imgui.CalcTextSize(emptyMsg)
                     local spacing = 8
 
                     local totalHeight = iconSize.y + spacing + textSize.y
-                    local startY = (300 - totalHeight) / 2
+                    local startY = (285 - totalHeight) / 2
 
                     if Icons and Icons.notfound then
                         imgui.SetCursorPosY(math.max(0, startY))
@@ -1728,10 +2021,12 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                     local groupedByDate = {}
                     local datesOrder = {}
 
-                    for i = totalSessions, 1, -1 do
-                        local sess = history[i]
+                    for idx = visibleSessionsCount, 1, -1 do
+                        local entry = filteredSessions[idx]
+                        local sess = entry.data
+                        local i = entry.globalIndex
                         local dateKey = sess.startDate or "Неизвестно"
-                        
+
                         if not groupedByDate[dateKey] then
                             groupedByDate[dateKey] = {
                                 sessions = {},
@@ -1786,7 +2081,7 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                         local rightText = string.format("+$%s", formatMoney and formatMoney(group.totalEarned) or tostring(group.totalEarned))
 
                         imgui.PushStyleColor(imgui.Col.Header,        imgui.ImVec4(0.24, 0.16, 0.04, 0.90))
-                        imgui.PushStyleColor(imgui.Col.HeaderHovered, imgui.ImVec4(0.35, 0.23, 0.05, 0.95)) 
+                        imgui.PushStyleColor(imgui.Col.HeaderHovered, imgui.ImVec4(0.35, 0.23, 0.05, 0.95))
                         imgui.PushStyleColor(imgui.Col.HeaderActive,  imgui.ImVec4(0.20, 0.13, 0.03, 1.00))
 
                         imgui.PushItemWidth(rowWidth)
@@ -1846,7 +2141,7 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
 
                                 if openSess then
                                     imgui.Dummy(imgui.ImVec2(0, 2))
-                                    
+
                                     if isSelectionMode then
                                         imgui.SetCursorPosX(imgui.GetCursorPosX() + cbSize + cbSpacing)
                                     end
@@ -1854,9 +2149,9 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                                     imgui.PushStyleColor(imgui.Col.ChildBg, cardBg or imgui.ImVec4(0.08, 0.08, 0.10, 0.95))
                                     imgui.PushStyleColor(imgui.Col.Border, borderClr or imgui.ImVec4(0.20, 0.20, 0.22, 0.50))
                                     imgui.PushStyleVarFloat(imgui.StyleVar.ChildBorderSize, 1.0)
-                                    
-                                    imgui.BeginChild(string.format("sess_card_%d", i), imgui.ImVec2(rowWidth, 115), true, imgui.WindowFlags.NoScrollbar)
-                                    
+
+                                    imgui.BeginChild(string.format("sess_card_%d", i), imgui.ImVec2(rowWidth, 140), true, imgui.WindowFlags.NoScrollbar)
+
                                     imgui.PopStyleVar()
                                     imgui.PopStyleColor(2)
 
@@ -1872,6 +2167,10 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                                         imgui.TextColored(gray1 or imgui.ImVec4(0.6, 0.6, 0.6, 1.0), u8"Заработано:")
                                         imgui.SameLine(90)
                                         imgui.TextColored(greenMoneyClr, u8(string.format("$%s", formatMoney and formatMoney(sess.earned or 0) or tostring(sess.earned or 0))))
+										
+										imgui.TextColored(gray1 or imgui.ImVec4(0.6, 0.6, 0.6, 1.0), u8"Заказы:")
+                                        imgui.SameLine(65)
+                                        imgui.TextColored(textColor, u8(string.format("%d шт.", sess.completedOrders or 0)))
 
                                         imgui.NextColumn()
 
@@ -2060,7 +2359,7 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                         local mBtnW = (modalW - sidePad * 2 - btnGap) * 0.5
                         local mBtnH = 32
 
-                        -- Кнопка: Скопировать в буфер обмена
+-- Кнопка: Скопировать в буфер обмена
                         imgui.SetCursorPosX(sidePad)
                         if ButtonWithStyle(u8"В буфер обмена##exp_text", mBtnW, mBtnH,
                             imgui.ImVec4(215/255, 140/255, 15/255, 0.90),
@@ -2069,29 +2368,42 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                         then
                             local lines = {}
                             local sumTotal = 0
+                            local sumOrders = 0
+
                             table.insert(lines, string.format("=== Отчёт по сессиям Pixel Taxi Helper (%d шт.) ===", selectedCount))
 
                             for idx = 1, totalSessions do
                                 if selectedSessions[idx] and history[idx] then
                                     local s = history[idx]
                                     local sId = (s.id and not s.id:find("^tax_")) and s.id or string.format("TAXI_#%d", idx)
-                                    local sTotal = (s.earned or 0) + (s.cratesEarned or 0)
+                                    local sOrders = s.completedOrders or 0
+                                    local sEarned = s.earned or 0
+                                    local sCrates = s.crates or 0
+                                    local sCratesEarned = s.cratesEarned or 0
+                                    local sTotal = sEarned + sCratesEarned
+
+                                    sumOrders = sumOrders + sOrders
                                     sumTotal = sumTotal + sTotal
-                                    table.insert(lines, string.format(
-                                        "%s | %s (%s - %s) | Рейс: $%s | Ларцы: %d шт. ($%s) | Итого: +$%s",
+
+                                    table.insert(lines, "")
+                                    table.insert(lines, string.format("[%s] %s | %s - %s",
                                         sId,
                                         s.startDate or "—",
                                         s.startTimeStr or "--:--",
-                                        s.endTimeStr or "--:--",
-                                        formatMoney and formatMoney(s.earned or 0) or tostring(s.earned or 0),
-                                        s.crates or 0,
-                                        formatMoney and formatMoney(s.cratesEarned or 0) or tostring(s.cratesEarned or 0),
-                                        formatMoney and formatMoney(sTotal) or tostring(sTotal)
+                                        s.endTimeStr or "--:--"
                                     ))
+                                    table.insert(lines, string.format("• Заказов: %d шт.", sOrders))
+                                    table.insert(lines, string.format("• Рейс: $%s", formatMoney and formatMoney(sEarned) or tostring(sEarned)))
+                                    table.insert(lines, string.format("• Ларцы: %d шт. ($%s)", sCrates, formatMoney and formatMoney(sCratesEarned) or tostring(sCratesEarned)))
+                                    table.insert(lines, string.format("• Итого за сессию: +$%s", formatMoney and formatMoney(sTotal) or tostring(sTotal)))
                                 end
                             end
 
+                            table.insert(lines, "")
+                            table.insert(lines, "================================================")
+                            table.insert(lines, string.format("Всего заказов: %d шт.", sumOrders))
                             table.insert(lines, string.format("Общий итог за выбранные сессии: +$%s", formatMoney and formatMoney(sumTotal) or tostring(sumTotal)))
+
                             local exportStr = table.concat(lines, "\n")
 
                             if setClipboardText then
@@ -2102,8 +2414,8 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
 
                             sampAddChatMessage(string.format("{FFFF00}[Pixel Taxi Helper]: {35FF35}Сводка по %d сессиям скопирована в буфер обмена!", selectedCount), -1)
                             imgui.CloseCurrentPopup()
-							isSelectionMode = false
-							selectedSessions = {}
+                            isSelectionMode = false
+                            selectedSessions = {}
                         end
                         if imgui.IsItemHovered() then
                             imgui.SetTooltip(u8"Скопировать текстовый отчёт в буфер обмена")
@@ -2345,6 +2657,39 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
 
                     imgui.Dummy(imgui.ImVec2(0, 5))
                 end
+				
+				imgui.Dummy(imgui.ImVec2(0, 2))
+				
+				-- РАЗДЕЛ 3: ОСТАЛЬНОЕ
+                imgui.PushStyleColor(imgui.Col.Text, textColor or imgui.ImVec4(1, 1, 1, 1))
+                local openOther = imgui.CollapsingHeader(u8"ОСТАЛЬНОЕ", headerFlags)
+                imgui.PopStyleColor()
+
+                if openOther then
+                    imgui.Dummy(imgui.ImVec2(0, 3))
+
+                    -- Карточка 1: Экономика / Цены ларцов
+                    DrawCard("Card_Other_Crates", function()
+                        imgui.TextColored(yellow1 or imgui.ImVec4(1, 0.8, 0, 1), u8"Экономика предметов")
+                        imgui.Dummy(imgui.ImVec2(0, 4))
+
+                        imgui.TextColored(gray1 or imgui.ImVec4(0.6, 0.6, 0.6, 1.0), u8"Стоимость ларцов/кейсов:")
+                        imgui.SameLine(rightBtnX)
+                        if ButtonWithStyle(u8"Настроить##crate_prices", 100, 24,
+                            imgui.ImVec4(215/255, 140/255, 15/255, 0.90),
+                            imgui.ImVec4(245/255, 175/255, 30/255, 1.0),
+                            imgui.ImVec4(175/255, 110/255, 10/255, 1.0))
+                        then
+							initCratePriceEditor()
+                            window.cratePrices[0] = true
+                        end
+                        if imgui.IsItemHovered() then
+                            imgui.SetTooltip(u8"Открыть окно редактирования средних цен на ларцы, кейсы и предметы")
+                        end
+                    end)
+
+                    imgui.Dummy(imgui.ImVec2(0, 5))
+                end
 
                 imgui.PopStyleVar(2)
                 imgui.PopStyleColor(3)
@@ -2424,6 +2769,7 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                         DrawCommandLine("/tmenu", u8"открывает главное меню.")
                         DrawCommandLine("/tstart", u8"начинает сессию.")
                         DrawCommandLine("/tend", u8"завершает сессию.")
+						DrawCommandLine("/tcprice", u8"открывает средние цены ларцов/кейсов.")
                     end)
 
                     imgui.Dummy(imgui.ImVec2(0, 5))
@@ -2498,7 +2844,43 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
                         imgui.TextWrapped(u8"Если за день у вас было несколько сессий (например: 5 с разным заработком), все они объединяются в единую сводку за день, где отображаются дата, количество сессий и общий доход за сутки.")
                         imgui.PopStyleColor()
                     end)
+					
+					imgui.Dummy(imgui.ImVec2(0, 5))
 
+					-- Карточка 4: Редактирование цен ларцов
+                    DrawCard("Card_Help_CratePrices", function()
+                        imgui.TextColored(yellow1 or imgui.ImVec4(1, 0.85, 0.25, 1), u8"Редактирование цен ларцов")
+                        imgui.Dummy(imgui.ImVec2(0, 4))
+
+                        imgui.PushStyleColor(imgui.Col.Text, gray1 or imgui.ImVec4(0.75, 0.75, 0.75, 1.0))
+                        imgui.TextWrapped(u8"Если средние цены на ларцы, кейсы или предметы изменились, вы можете задать актуальную стоимость вручную в отдельном окне редактора.")
+                        imgui.PopStyleColor()
+
+                        imgui.Dummy(imgui.ImVec2(0, 6))
+
+                        imgui.TextColored(textColor or imgui.ImVec4(1, 1, 1, 1), u8"Как открыть и настроить:")
+                        imgui.PushStyleColor(imgui.Col.Text, gray1 or imgui.ImVec4(0.75, 0.75, 0.75, 1.0))
+                        imgui.TextWrapped(u8"Откройте настройки скрипта, перейдите в раздел «Остальное», найдите карточку «Экономика предметов» и нажмите «Настроить». В открывшемся окне доступен быстрый поиск по названию и ввод новой стоимости напротив нужного предмета.")
+                        imgui.PopStyleColor()
+
+                        imgui.Dummy(imgui.ImVec2(0, 6))
+
+                        imgui.TextColored(gray1 or imgui.ImVec4(0.75, 0.75, 0.75, 1.0), u8"Альтернативный способ открытия — команда в чате:")
+                        imgui.SameLine(0, 5)
+                        imgui.TextColored(yellow1 or imgui.ImVec4(1, 0.85, 0.25, 1), "/tcprice")
+
+                        imgui.Dummy(imgui.ImVec2(0, 6))
+
+                        imgui.PushStyleColor(imgui.Col.Text, green1 or imgui.ImVec4(0.35, 1.0, 0.35, 1.0))
+                        imgui.TextWrapped(u8"После нажатия «Сохранить цены» значения сохраняются в ваш файл конфигурации и сразу учитываются при подсчёте заработка с выпавших ларцов.")
+                        imgui.PopStyleColor()
+
+                        imgui.Dummy(imgui.ImVec2(0, 6))
+
+                        imgui.TextColored(gray1 or imgui.ImVec4(0.75, 0.75, 0.75, 1.0), u8"Чтобы вернуть стандартные цены, нажмите кнопку:")
+                        imgui.TextColored(yellow1 or imgui.ImVec4(1, 0.85, 0.25, 1), u8"«Сбросить по умолчанию».")
+                    end)
+					
                     imgui.Dummy(imgui.ImVec2(0, 5))
 					
                 end
@@ -2899,6 +3281,210 @@ imgui.OnFrame(function() return window.mainMenu[0] end, function(player)
     imgui.End()
 end)
 
+-- Окно: Редактирования цен ларцов/кейсов
+imgui.OnFrame(function() return window.cratePrices[0] end, function(self)
+    local resX, resY = getScreenResolution()
+    imgui.SetNextWindowPos(imgui.ImVec2(resX / 2, resY / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
+    imgui.SetNextWindowSize(imgui.ImVec2(575, 530), imgui.Cond.FirstUseEver)
+
+    local winFlags = imgui.WindowFlags.NoCollapse
+        + imgui.WindowFlags.NoResize
+        + imgui.WindowFlags.NoScrollbar
+        + imgui.WindowFlags.NoScrollWithMouse
+
+    if imgui.Begin(u8"Средние цены ларцов и кейсов##crate_prices_win", window.cratePrices, winFlags) then
+        if #sortedCrateKeys == 0 then
+            initCratePriceEditor()
+        end
+
+		-- Поиск
+        local searchInputW = 245
+        local hasQuery = (ffi.string(crateSearchBuf) ~= "")
+        local labelText = u8"Поиск:"
+        local labelGap = 10
+        local labelW = imgui.CalcTextSize(labelText).x + labelGap
+
+        local totalSearchW = labelW + searchInputW
+        local winWidth = imgui.GetWindowWidth()
+        local searchStartX = math.floor((winWidth - totalSearchW) * 0.5)
+        local searchRowY = imgui.GetCursorPosY()
+        searchResetSeq = searchResetSeq or 0
+
+        imgui.SetCursorPos(imgui.ImVec2(searchStartX, searchRowY + 4))
+        imgui.TextColored(gray1, labelText)
+
+        imgui.SameLine(0, labelGap)
+        imgui.SetCursorPosY(searchRowY)
+        imgui.PushStyleVarVec2(imgui.StyleVar.FramePadding, imgui.ImVec2(10, 6))
+        InputCustom(searchInputW, function()
+            imgui.InputTextWithHint(u8"##crate_search_" .. searchResetSeq, u8"Введите название...", crateSearchBuf, ffi.sizeof(crateSearchBuf))
+        end)
+        imgui.PopStyleVar()
+
+        if hasQuery then
+            local rectMin = imgui.GetItemRectMin()
+            local rectMax = imgui.GetItemRectMax()
+            local clearHitW = 22
+            local rightMargin = 8
+            local hitMin = imgui.ImVec2(rectMax.x - rightMargin - clearHitW, rectMin.y)
+            local hitMax = imgui.ImVec2(rectMax.x - rightMargin, rectMax.y)
+
+            local clearHovered = imgui.IsMouseHoveringRect(hitMin, hitMax)
+            if clearHovered and imgui.IsMouseClicked(0) then
+                ffi.fill(crateSearchBuf, ffi.sizeof(crateSearchBuf), 0)
+                crateSearchBuf[0] = 0
+                searchResetSeq = searchResetSeq + 1
+            end
+
+            local cx = (hitMin.x + hitMax.x) * 0.5
+            local cy = (hitMin.y + hitMax.y) * 0.5
+            local r = 4.5
+            local drawList = imgui.GetWindowDrawList()
+            local xCol = clearHovered
+                and imgui.ColorConvertFloat4ToU32(yellow1)
+                or imgui.ColorConvertFloat4ToU32(gray1)
+
+            drawList:AddLine(imgui.ImVec2(cx - r, cy - r), imgui.ImVec2(cx + r, cy + r), xCol, 1.6)
+            drawList:AddLine(imgui.ImVec2(cx + r, cy - r), imgui.ImVec2(cx - r, cy + r), xCol, 1.6)
+        end
+
+        imgui.Dummy(imgui.ImVec2(0, 4))
+        imgui.Separator()
+        imgui.Dummy(imgui.ImVec2(0, 4))
+
+        local btnH = 30
+        local gapAboveBtns = 12
+        local bottomPad = 16
+        local winHeight = imgui.GetWindowHeight()
+        local btnsY = winHeight - bottomPad - btnH
+        local listStartY = imgui.GetCursorPosY()
+        local listHeight = math.max(180, btnsY - gapAboveBtns - listStartY)
+
+        -- Предварительно отбираем подходящие предметы под запрос
+        local searchQuery = u8:decode(ffi.string(crateSearchBuf)):lower()
+        local matchedKeys = {}
+        for _, id in ipairs(sortedCrateKeys) do
+            local info = crateData[id]
+            if info then
+                local itemNameLower = (info.name or ""):lower()
+                if searchQuery == "" or itemNameLower:find(searchQuery, 1, true) then
+                    table.insert(matchedKeys, id)
+                end
+            end
+        end
+
+        -- Список предметов
+        imgui.PushStyleColor(imgui.Col.ChildBg, cardBg)
+        imgui.PushStyleColor(imgui.Col.Border, borderClr)
+        imgui.BeginChild("crate_prices_list", imgui.ImVec2(0, listHeight), true)
+            if #matchedKeys > 0 then
+                imgui.Dummy(imgui.ImVec2(0, 4))
+                imgui.SameLine(20)
+                imgui.TextColored(gray1, u8"Название")
+                imgui.SameLine(340)
+                imgui.TextColored(gray1, u8"Стоимость")
+
+                imgui.Dummy(imgui.ImVec2(0, 4))
+
+                for displayNum, id in ipairs(matchedKeys) do
+                    local info = crateData[id]
+                    local inputVal = cratePriceInputs[id]
+
+                    imgui.PushStyleVarVec2(imgui.StyleVar.ItemSpacing, imgui.ImVec2(6, 7))
+
+                    imgui.TextColored(gray1, string.format("%2d.", displayNum))
+                    imgui.SameLine(38)
+                    imgui.TextColored(textColor, u8(info.name))
+
+                    imgui.SameLine(340)
+                    InputCustom(155, function()
+                        if imgui.InputInt("##price_" .. id, inputVal, 0, 0) then
+                            if inputVal[0] < 0 then
+                                inputVal[0] = 0
+                            end
+                        end
+                    end)
+
+                    imgui.PopStyleVar()
+                end
+            else
+                local iconSize = imgui.ImVec2(124, 124)
+                local notFoundText = u8"Предметы не найдены по запросу"
+                local textSize = imgui.CalcTextSize(notFoundText)
+                local textGap = 8
+                local childW = imgui.GetWindowWidth()
+                local childH = imgui.GetWindowHeight()
+
+                local blockH = (Icons and Icons.notfound and (iconSize.y + textGap) or 0) + textSize.y
+                local startY = math.floor((childH - blockH) * 0.5)
+
+                if Icons and Icons.notfound then
+                    imgui.SetCursorPosY(math.max(0, startY))
+                    imgui.SetCursorPosX(math.floor((childW - iconSize.x) * 0.5))
+                    imgui.Image(Icons.notfound, iconSize)
+                    imgui.Dummy(imgui.ImVec2(0, textGap))
+                else
+                    imgui.SetCursorPosY(math.max(0, startY))
+                end
+
+                imgui.SetCursorPosX(math.floor((childW - textSize.x) * 0.5))
+                imgui.TextColored(gray1, notFoundText)
+            end
+        imgui.EndChild()
+        imgui.PopStyleColor(2)
+
+        -- Нижняя панель кнопок взаимодействия
+        local btnResetW, btnSaveW = 155, 130
+        local btnSpacing = 8
+        local totalBtnsW = btnResetW + btnSaveW + btnSpacing
+        local startX = math.floor((winWidth - totalBtnsW) * 0.5)
+
+        imgui.SetCursorPos(imgui.ImVec2(startX, btnsY))
+
+        if ButtonWithStyle(u8"Сбросить по умолчанию##reset_crates", btnResetW, btnH,
+            imgui.ImVec4(139/255, 0/255, 0/255, 1.0),
+            imgui.ImVec4(165/255, 42/255, 42/255, 1.0),
+            imgui.ImVec4(102/255, 0/255, 0/255, 1.0))
+        then
+            for id, defPrice in pairs(defaultCratePrices) do
+                if crateData[id] then
+                    crateData[id].price = defPrice
+                end
+                if cratePriceInputs[id] then
+                    cratePriceInputs[id][0] = defPrice
+                end
+            end
+            saveCratePrices()
+            sampAddChatMessage("{FFFF00}[Pixel Taxi Helper]: {FFE55C}Цены на ларцы сброшены к стандартным значениям.", -1)
+            if ovlPushM then
+                ovlPushM.show("success", "Цены сброшены к стандартным!", 2)
+            end
+        end
+
+        imgui.SameLine(0, btnSpacing)
+		
+        if ButtonWithStyle(u8"Сохранить цены##save_crates", btnSaveW, btnH,
+            imgui.ImVec4(215/255, 140/255, 15/255, 0.90),
+            imgui.ImVec4(245/255, 175/255, 30/255, 1.0),
+            imgui.ImVec4(175/255, 110/255, 10/255, 1.0))
+        then
+            for id, inputVal in pairs(cratePriceInputs) do
+                if crateData[id] then
+                    crateData[id].price = math.max(0, math.floor(tonumber(inputVal[0]) or 0))
+                end
+            end
+            saveCratePrices()
+            sampAddChatMessage("{FFFF00}[Pixel Taxi Helper]: {35FF35}Средние цены на ларцы и кейсы сохранены!", -1)
+            if ovlPushM then
+                ovlPushM.show("success", "Цены на ларцы успешно сохранены!", 2)
+            end
+            window.cratePrices[0] = false
+        end
+
+        imgui.End()
+    end
+end)
+
 -- =========================
 -- Оверлеи
 -- =========================
@@ -3159,6 +3745,7 @@ function main()
 	
 	-- Регистрируем команду
 	sampRegisterChatCommand("tmenu", cmd_tmenu)
+	sampRegisterChatCommand("tcprice", cmd_tcprice)
 	sampRegisterChatCommand("tstart", cmd_tstart)
     sampRegisterChatCommand("tend", cmd_tend)
 	
@@ -3166,6 +3753,7 @@ function main()
 	loadStats()
 	loadSession()
 	loadSettings()
+	loadCratePrices()
 
     while true do
         wait(0)
